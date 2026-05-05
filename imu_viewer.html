@@ -27,8 +27,7 @@
   <section class="left">
     <div class="bar">
       <button id="connectBtn" class="primary">Connect NRF</button>
-      <button id="disconnectBtn" class="secondary" disabled>Disconnect</button>
-      <button id="calibrateBtn" class="secondary" disabled>Calibrate (neutral)</button>
+      <button id="disconnectBtn" class="secondary" style="display:none">Disconnect</button>
     </div>
 
     <div class="readouts">
@@ -64,7 +63,7 @@
     const $ = id => document.getElementById(id);
     const canvas = $('stickCanvas'); const ctx = canvas.getContext('2d');
 
-    const connectBtn = $('connectBtn'); const disconnectBtn = $('disconnectBtn'); const calibrateBtn = $('calibrateBtn');
+    const connectBtn = $('connectBtn'); const disconnectBtn = $('disconnectBtn');
     const jxReadout = $('jxReadout'); const jyReadout = $('jyReadout');
     const stateValue = $('stateValue'); const anglesValue = $('anglesValue'); const calibrationValue = $('calibrationValue'); const packetValue = $('packetValue');
 
@@ -92,7 +91,7 @@
       ctx.beginPath();ctx.arc(w/2,h/2,base-8,0,Math.PI*2);ctx.strokeStyle='rgba(255,255,255,0.16)';ctx.lineWidth=2;ctx.stroke();
       const r=Math.max(8, ((base-22) * 0.8));const px=w/2 + x*r; const py=h/2 - y*r; ctx.beginPath();ctx.arc(px,py,14,0,Math.PI*2);ctx.fillStyle='#4ee1c0';ctx.fill(); }
 
-    function updateTelemetryView(){ const t=state.telemetry; stateValue.textContent = `state: ${state.controlState}`; anglesValue.textContent = `roll/pitch: ${t.roll.toFixed(2)}°, ${t.pitch.toFixed(2)}°`; calibrationValue.textContent = state.neutralRef ? `neutral: ${state.neutralRef.roll.toFixed(2)}°, ${state.neutralRef.pitch.toFixed(2)}°` : 'neutral: Not set'; jxReadout.textContent = state.joystick.x.toFixed(2); jyReadout.textContent = state.joystick.y.toFixed(2); drawStick(state.joystick.x, state.joystick.y); }
+    function updateTelemetryView(){ const t=state.telemetry; const spaceHint = 'Space: Pause/Resume'; stateValue.textContent = `Control: ${state.controlState} (${spaceHint})`; anglesValue.textContent = `roll/pitch: ${t.roll.toFixed(2)}°, ${t.pitch.toFixed(2)}°`; calibrationValue.textContent = state.neutralRef ? `neutral: ${state.neutralRef.roll.toFixed(2)}°, ${state.neutralRef.pitch.toFixed(2)}°` : 'neutral: Not set'; jxReadout.textContent = state.joystick.x.toFixed(2); jyReadout.textContent = state.joystick.y.toFixed(2); drawStick(state.joystick.x, state.joystick.y); }
 
     async function pushControlState(){
       if(!state.connected || !state.configChar) return;
@@ -156,10 +155,10 @@
     async function disconnectDevice(){ try{ if(state.telemetryChar){ state.telemetryChar.removeEventListener('characteristicvaluechanged', onTelemetry); try{ await state.telemetryChar.stopNotifications(); }catch(e){} } if(state.device && state.device.gatt.connected){ state.device.gatt.disconnect(); } }catch(e){console.warn(e)} }
 
     function onDisconnected(){ setConnectionUi(false); }
-    function setConnectionUi(connected){ state.connected=connected; connectBtn.disabled=connected; disconnectBtn.disabled=!connected; calibrateBtn.disabled=!connected; }
+    function setConnectionUi(connected){ state.connected = connected; connectBtn.style.display = connected ? 'none' : ''; disconnectBtn.style.display = connected ? '' : 'none'; }
 
     connectBtn.addEventListener('click', connectDevice); disconnectBtn.addEventListener('click', disconnectDevice);
-    calibrateBtn.addEventListener('click', ()=>{ if(!state.connected) return; state.neutralRef = { roll: state.telemetry.roll, pitch: state.telemetry.pitch }; updateTelemetryView(); });
+    // Calibrate button removed: neutral pose is recaptured automatically when resuming control via Spacebar.
 
     window.addEventListener('keydown', async (event) => {
       if(event.code !== 'Space' || !state.connected) return;
