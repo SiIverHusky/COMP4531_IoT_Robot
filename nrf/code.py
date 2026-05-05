@@ -71,6 +71,10 @@ def avg(arr):
     return sum(arr) / len(arr) if len(arr) > 0 else 0.0
 
 
+def normalize_angle(angle):
+    return ((angle + 180.0) % 360.0) - 180.0
+
+
 class ControlState:
     RUNNING = 0
     PAUSED = 1
@@ -227,8 +231,8 @@ while True:
         output_roll = 0.0
         output_pitch = 0.0
     else:
-        output_roll = imu_record.roll - neutral_roll
-        output_pitch = imu_record.pitch - neutral_pitch
+        output_roll = normalize_angle(imu_record.roll - neutral_roll)
+        output_pitch = normalize_angle(imu_record.pitch - neutral_pitch)
 
     # Browser sees the same values that LoRa sends.
     imu_service.telemetry = struct.pack(
