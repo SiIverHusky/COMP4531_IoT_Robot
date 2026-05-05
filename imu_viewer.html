@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>IMU Robot Control</title>
+  <style>
+    body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#0b1220;color:#eef5ff}
+    .layout{display:grid;grid-template-columns:minmax(320px,420px) 1fr;min-height:100vh;gap:16px;padding:16px}
+    .left{display:flex;flex-direction:column;gap:12px}
+    .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    button{padding:8px 12px;border-radius:8px;border:0;cursor:pointer}
+    .secondary{background:#22303c;color:#fff}
+    .primary{background:#4ee1c0;color:#081018;font-weight:700}
+    #stickCanvas{display:block;width:100%;height:100%;background:#081018;border-radius:12px}
+    .readouts{line-height:1.4;font-family:monospace;background:#111a2a;border-radius:10px;padding:12px}
+    .right{min-height:0}
+    .stickShell{height:calc(100vh - 32px);max-height:100%;width:100%;padding:6px;background:#111a2a;border-radius:12px}
+    @media (max-width:900px){
+      .layout{grid-template-columns:1fr}
+      .stickShell{height:60vh}
+    }
+  </style>
+</head>
+<body>
+  <main class="layout">
+  <section class="left">
+    <div class="bar">
+      <button id="connectBtn" class="primary">Connect NRF</button>
+      <button id="disconnectBtn" class="secondary" disabled>Disconnect</button>
+      <button id="calibrateBtn" class="secondary" disabled>Calibrate (neutral)</button>
+    </div>
+
+    <div class="readouts">
+      <div>Joystick: <strong id="jxReadout">0.00</strong>, <strong id="jyReadout">0.00</strong></div>
+      <div id="stateValue">state: RUNNING</div>
+      <div id="anglesValue">roll/pitch: -</div>
+      <div id="calibrationValue">neutral: Not set</div>
+      <div id="packetValue">packet: -</div>
+    </div>
+  </section>
+
+  <section class="right">
+    <div class="stickShell">
+      <canvas id="stickCanvas" aria-label="Joystick visualisation"></canvas>
+    </div>
+  </section>
+  </main>
+
+  <script>
+    const SERVICE_UUID = '13172b58-0640-4150-b42d-22f30b0a0499';
+    const TELEMETRY_UUID = '13172b58-0641-4150-b42d-22f30b0a0499';
+    const CONFIG_UUID = '13172b58-0642-4150-b42d-22f30b0a0499';
+
+    const ControlState = Object.freeze({ RUNNING: 'RUNNING', PAUSED: 'PAUSED' });
+
+    const state = {
+      device: null, service: null, telemetryChar: null, configChar: null, connected: false,
+      telemetry: { roll:0, pitch:0 },
+      neutralRef:null, joystick:{x:0,y:0},
+      controlState: ControlState.PAUSED,
+    };
+
+    const $ = id => document.getElementById(id);
+    const canvas = $('stickCanvas'); const ctx = canvas.getContext('2d');
+
+    const connectBtn = $('connectBtn'); const disconnectBtn = $('disconnectBtn'); const calibrateBtn = $('calibrateBtn');
+    const jxReadout = $('jxReadout'); const jyReadout = $('jyReadout');
+    const stateValue = $('stateValue'); const anglesValue = $('anglesValue'); const calibrationValue = $('calibrationValue'); const packetValue = $('packetValue');
+
+    function clamp(v,l,h){return Math.max(l,Math.min(h,v));}
+    function computeJoystickFromAngles(roll, pitch){
+      const neutral = state.neutralRef || { roll: 0, pitch: 0 };
+      const MAX_ANGLE = 45;
+      const x = clamp((roll - neutral.roll) / MAX_ANGLE, -1, 1);
+      const y = clamp(-(pitch - neutral.pitch) / MAX_ANGLE, -1, 1);
+      return { x, y };
+    }
+
+    function resizeCanvas(){
+      const bounds = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.max(120, Math.floor(bounds.width));
+      const height = Math.max(120, Math.floor(bounds.height));
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function drawStick(x,y){const w=canvas.clientWidth,h=canvas.clientHeight;ctx.clearRect(0,0,w,h);
+      const base=Math.min(w,h)/2;
+      ctx.beginPath();ctx.arc(w/2,h/2,base-8,0,Math.PI*2);ctx.strokeStyle='rgba(255,255,255,0.16)';ctx.lineWidth=2;ctx.stroke();
+      const r=Math.max(8, ((base-22) * 0.8));const px=w/2 + x*r; const py=h/2 - y*r; ctx.beginPath();ctx.arc(px,py,14,0,Math.PI*2);ctx.fillStyle='#4ee1c0';ctx.fill(); }
+
+    function updateTelemetryView(){ const t=state.telemetry; stateValue.textContent = `state: ${state.controlState}`; anglesValue.textContent = `roll/pitch: ${t.roll.toFixed(2)}°, ${t.pitch.toFixed(2)}°`; calibrationValue.textContent = state.neutralRef ? `neutral: ${state.neutralRef.roll.toFixed(2)}°, ${state.neutralRef.pitch.toFixed(2)}°` : 'neutral: Not set'; jxReadout.textContent = state.joystick.x.toFixed(2); jyReadout.textContent = state.joystick.y.toFixed(2); drawStick(state.joystick.x, state.joystick.y); }
+
+    async function pushControlState(){
+      if(!state.connected || !state.configChar) return;
+      const payload = JSON.stringify({ active: state.controlState === ControlState.RUNNING });
+      try {
+        await state.configChar.writeValue(new TextEncoder().encode(payload));
+      } catch (e) {
+        console.warn('control write failed', e);
+      }
+    }
+
+    async function setControlState(nextState, calibrateOnResume){
+      if(nextState === state.controlState) return;
+
+      if(nextState === ControlState.RUNNING && calibrateOnResume){
+        state.neutralRef = { roll: state.telemetry.roll, pitch: state.telemetry.pitch };
+      }
+
+      state.controlState = nextState;
+      if(state.controlState === ControlState.PAUSED){
+        state.joystick = { x: 0, y: 0 };
+      }
+
+      updateTelemetryView();
+      await pushControlState();
+    }
+
+    function parseRollPitch(view){
+      if (view.byteLength >= 8 && view.byteLength % 4 === 0) {
+        return { roll: view.getFloat32(0, true), pitch: view.getFloat32(4, true), packet: 'float32' };
+      }
+
+      const raw = new TextDecoder().decode(view.buffer).replace(/\0/g, '').trim();
+      const parts = raw.split(',');
+      if (parts.length < 2) throw new Error('Expected roll,pitch CSV');
+      const roll = Number(parts[0]);
+      const pitch = Number(parts[1]);
+      if (!Number.isFinite(roll) || !Number.isFinite(pitch)) throw new Error('Invalid roll/pitch values');
+      return { roll, pitch, packet: 'csv' };
+    }
+
+    function onTelemetry(event){
+      try{
+        const view = event.target.value;
+        const parsed = parseRollPitch(view);
+        state.telemetry.roll = parsed.roll;
+        state.telemetry.pitch = parsed.pitch;
+        packetValue.textContent = `packet: ${parsed.packet}`;
+        state.joystick = state.controlState === ControlState.PAUSED
+          ? { x: 0, y: 0 }
+          : computeJoystickFromAngles(state.telemetry.roll, state.telemetry.pitch);
+        updateTelemetryView();
+      } catch(e){
+        packetValue.textContent = 'packet: parse error';
+        console.error('Telemetry parse failed',e);
+      }
+    }
+
+    async function connectDevice(){ try{ state.device = await navigator.bluetooth.requestDevice({ filters:[{services:[SERVICE_UUID]}], optionalServices:[SERVICE_UUID] }); state.device.addEventListener('gattserverdisconnected', onDisconnected); const server = await state.device.gatt.connect(); state.service = await server.getPrimaryService(SERVICE_UUID); state.telemetryChar = await state.service.getCharacteristic(TELEMETRY_UUID); state.configChar = await state.service.getCharacteristic(CONFIG_UUID); await state.telemetryChar.startNotifications(); state.telemetryChar.addEventListener('characteristicvaluechanged', onTelemetry); setConnectionUi(true); await pushControlState(); } catch(e){ console.error(e); alert('Connect failed: '+e); } }
+
+    async function disconnectDevice(){ try{ if(state.telemetryChar){ state.telemetryChar.removeEventListener('characteristicvaluechanged', onTelemetry); try{ await state.telemetryChar.stopNotifications(); }catch(e){} } if(state.device && state.device.gatt.connected){ state.device.gatt.disconnect(); } }catch(e){console.warn(e)} }
+
+    function onDisconnected(){ setConnectionUi(false); }
+    function setConnectionUi(connected){ state.connected=connected; connectBtn.disabled=connected; disconnectBtn.disabled=!connected; calibrateBtn.disabled=!connected; }
+
+    connectBtn.addEventListener('click', connectDevice); disconnectBtn.addEventListener('click', disconnectDevice);
+    calibrateBtn.addEventListener('click', ()=>{ if(!state.connected) return; state.neutralRef = { roll: state.telemetry.roll, pitch: state.telemetry.pitch }; updateTelemetryView(); });
+
+    window.addEventListener('keydown', async (event) => {
+      if(event.code !== 'Space' || !state.connected) return;
+      event.preventDefault();
+      if(state.controlState === ControlState.RUNNING){
+        await setControlState(ControlState.PAUSED, false);
+      } else {
+        await setControlState(ControlState.RUNNING, true);
+      }
+    });
+
+    window.addEventListener('resize', ()=>{ resizeCanvas(); drawStick(state.joystick.x, state.joystick.y); });
+
+    // initial UI
+    resizeCanvas();
+    setConnectionUi(false); updateTelemetryView();
+  </script>
+</body>
+</html>
