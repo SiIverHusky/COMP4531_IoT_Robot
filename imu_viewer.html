@@ -14,6 +14,12 @@
     .primary{background:#4ee1c0;color:#081018;font-weight:700}
     #stickCanvas{display:block;width:100%;height:100%;background:#081018;border-radius:12px}
     .readouts{line-height:1.4;font-family:monospace;background:#111a2a;border-radius:10px;padding:12px}
+    .readouts strong{font-weight:700}
+    .thresholds,.actionCard{margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12)}
+    .actionCard{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+    .actionLabel{font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#91a7c4}
+    .actionValue{font-size:16px;font-weight:700;color:#4ee1c0;text-align:right}
+    .actionHint{font-size:12px;color:#a8b7ca;text-align:right}
     .right{min-height:0}
     .stickShell{height:calc(100vh - 32px);max-height:100%;width:100%;padding:6px;background:#111a2a;border-radius:12px}
     @media (max-width:900px){
@@ -35,6 +41,14 @@
       <div id="stateValue">state: RUNNING</div>
       <div id="anglesValue">roll/pitch: -</div>
       <div id="calibrationValue">neutral: Not set</div>
+      <div id="thresholdsValue" class="thresholds">thresholds: roll/pitch &plusmn;30&deg;, obstacle &lt; 30 cm</div>
+      <div class="actionCard">
+        <div>
+          <div class="actionLabel">Robot action</div>
+          <div id="actionValue" class="actionValue">STOP</div>
+        </div>
+        <div id="actionHint" class="actionHint">Tilt the wand to see the commanded motion</div>
+      </div>
       <div id="packetValue">packet: -</div>
     </div>
   </section>
@@ -65,13 +79,33 @@
 
     const connectBtn = $('connectBtn'); const disconnectBtn = $('disconnectBtn');
     const jxReadout = $('jxReadout'); const jyReadout = $('jyReadout');
-    const stateValue = $('stateValue'); const anglesValue = $('anglesValue'); const calibrationValue = $('calibrationValue'); const packetValue = $('packetValue');
+    const stateValue = $('stateValue'); const anglesValue = $('anglesValue'); const calibrationValue = $('calibrationValue'); const thresholdsValue = $('thresholdsValue'); const actionValue = $('actionValue'); const actionHint = $('actionHint'); const packetValue = $('packetValue');
 
     function clamp(v,l,h){return Math.max(l,Math.min(h,v));}
+    function getRobotAction(roll, pitch){
+      if(state.controlState === ControlState.PAUSED){
+        return { label: 'PAUSED', hint: 'Control is paused; the robot should stop' };
+      }
+
+      if(roll > 30){
+        return { label: 'ROTATE LEFT', hint: 'Roll right past +30°' };
+      }
+      if(roll < -30){
+        return { label: 'ROTATE RIGHT', hint: 'Roll left past -30°' };
+      }
+      if(pitch > 30){
+        return { label: 'BACKWARD', hint: 'Pitch forward past +30°' };
+      }
+      if(pitch < -30){
+        return { label: 'FORWARD', hint: 'Pitch back past -30°; robot still checks for < 30 cm' };
+      }
+      return { label: 'STOP', hint: 'Stay within the dead zone around neutral' };
+    }
+
     function computeJoystickFromAngles(roll, pitch){
       const neutral = state.neutralRef || { roll: 0, pitch: 0 };
       const MAX_ANGLE = 45;
-      const x = clamp((roll - neutral.roll) / MAX_ANGLE, -1, 1);
+      const x = clamp(-(roll - neutral.roll) / MAX_ANGLE, -1, 1);
       const y = clamp(-(pitch - neutral.pitch) / MAX_ANGLE, -1, 1);
       return { x, y };
     }
@@ -89,9 +123,13 @@
     function drawStick(x,y){const w=canvas.clientWidth,h=canvas.clientHeight;ctx.clearRect(0,0,w,h);
       const base=Math.min(w,h)/2;
       ctx.beginPath();ctx.arc(w/2,h/2,base-8,0,Math.PI*2);ctx.strokeStyle='rgba(255,255,255,0.16)';ctx.lineWidth=2;ctx.stroke();
+      const thresholdRatio = 30 / 45;
+      const thresholdRadius = Math.max(8, (base - 22) * thresholdRatio);
+      ctx.beginPath();ctx.arc(w/2,h/2,thresholdRadius,0,Math.PI*2);ctx.strokeStyle='rgba(78,225,192,0.35)';ctx.lineWidth=2;ctx.setLineDash([6,6]);ctx.stroke();ctx.setLineDash([]);
+      ctx.beginPath();ctx.moveTo(w/2-thresholdRadius,h/2);ctx.lineTo(w/2+thresholdRadius,h/2);ctx.moveTo(w/2,h/2-thresholdRadius);ctx.lineTo(w/2,h/2+thresholdRadius);ctx.strokeStyle='rgba(255,255,255,0.12)';ctx.lineWidth=1;ctx.stroke();
       const r=Math.max(8, ((base-22) * 0.8));const px=w/2 + x*r; const py=h/2 - y*r; ctx.beginPath();ctx.arc(px,py,14,0,Math.PI*2);ctx.fillStyle='#4ee1c0';ctx.fill(); }
 
-    function updateTelemetryView(){ const t=state.telemetry; const spaceHint = 'Space: Pause/Resume'; stateValue.textContent = `Control: ${state.controlState} (${spaceHint})`; anglesValue.textContent = `roll/pitch: ${t.roll.toFixed(2)}°, ${t.pitch.toFixed(2)}°`; calibrationValue.textContent = state.neutralRef ? `neutral: ${state.neutralRef.roll.toFixed(2)}°, ${state.neutralRef.pitch.toFixed(2)}°` : 'neutral: Not set'; jxReadout.textContent = state.joystick.x.toFixed(2); jyReadout.textContent = state.joystick.y.toFixed(2); drawStick(state.joystick.x, state.joystick.y); }
+    function updateTelemetryView(){ const t=state.telemetry; const spaceHint = 'Space: Pause/Resume'; const action = getRobotAction(t.roll, t.pitch); stateValue.textContent = `Control: ${state.controlState} (${spaceHint})`; anglesValue.textContent = `roll/pitch: ${t.roll.toFixed(2)}°, ${t.pitch.toFixed(2)}°`; calibrationValue.textContent = state.neutralRef ? `neutral: ${state.neutralRef.roll.toFixed(2)}°, ${state.neutralRef.pitch.toFixed(2)}°` : 'neutral: Not set'; thresholdsValue.textContent = 'thresholds: roll/pitch ±30°, obstacle < 30 cm'; actionValue.textContent = action.label; actionHint.textContent = action.hint; jxReadout.textContent = state.joystick.x.toFixed(2); jyReadout.textContent = state.joystick.y.toFixed(2); drawStick(state.joystick.x, state.joystick.y); }
 
     async function pushControlState(){
       if(!state.connected || !state.configChar) return;
